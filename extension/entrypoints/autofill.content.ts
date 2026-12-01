@@ -37,7 +37,7 @@ export default defineContentScript({
         const userEditedAutofill = markedFields.some((field) => field.value !== autofilledValues.get(field))
         if (markedFields.length && !userEditedAutofill) return
         if (userEditedAutofill) markedFields.forEach((field) => autofilledValues.delete(field))
-        const data = { url: location.origin, username: username?.value ?? "", password: password.value }
+        const data = { url: location.origin, username: username?.value.trim() ?? "", password: password.value }
         const fingerprint = JSON.stringify(data)
         if (lastCapture.get(password) === fingerprint) return
         lastCapture.set(password, fingerprint)

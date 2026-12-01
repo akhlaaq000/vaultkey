@@ -53,6 +53,22 @@ describe("content script login capture and autofill", () => {
     })
   })
 
+  it("trims captured usernames before saving the pending login", () => {
+    const form = document.createElement("form")
+    addInput(form, "text", " alice ").name = "username"
+    addInput(form, "password", "example-secret")
+    const button = document.createElement("button")
+    button.type = "submit"
+    form.append(button)
+    document.body.append(form)
+    button.dispatchEvent(new Event("click", { bubbles: true }))
+
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: "vk-capture",
+      data: { url: location.origin, username: "alice", password: "example-secret" }
+    })
+  })
+
   it("does not capture credentials while typing, but captures on the login button click", async () => {
     vi.useFakeTimers()
     const form = document.createElement("form")

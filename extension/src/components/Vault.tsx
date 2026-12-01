@@ -4,7 +4,15 @@ import type { Entry, Pending } from "~lib/types"
 import { hostOf, type Session } from "~lib/vault"
 import { Btn, Icon, Input } from "./ui"
 
-interface Props { s: Session; synced: boolean; onAdd: (p?: Partial<Entry>) => void; onEdit: (e: Entry) => void; onGen: () => void; onSettings: () => void; onLock: () => void }
+interface Props {
+  s: Session
+  synced: boolean
+  onAdd: (p?: Partial<Entry>) => void
+  onEdit: (e: Entry) => void
+  onGen: () => void
+  onSettings: () => void
+  onLock: () => void
+}
 
 function Tooltip({ label, children, className = "" }: { label: string; children: ReactNode; className?: string }) {
   return (
@@ -52,6 +60,14 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
     await chrome.action.setBadgeText({ text: "" })
     setPending(null)
   }
+  const pendingHost = pending ? hostOf(pending.url) : ""
+  const pendingUsername = pending?.username.trim() ?? ""
+  const matchingCapture = pendingHost
+    ? s.entries.find((e) => !e.deleted && hostOf(e.url) === pendingHost && e.username.trim() === pendingUsername)
+    : undefined
+  useEffect(() => {
+    if (pending && matchingCapture?.password === pending.password) void clearPending()
+  }, [pending, matchingCapture])
 
   return (
     <div className="p-3">
@@ -62,10 +78,22 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
         <Tooltip label="Settings"><Btn className="!flex !h-9 !w-9 !shrink-0 !items-center !justify-center !p-0" aria-label="Settings" onClick={onSettings}><Icon name="gear" /></Btn></Tooltip>
         <Tooltip label="Lock"><Btn className="!flex !h-9 !w-9 !shrink-0 !items-center !justify-center !p-0" aria-label="Lock vault" onClick={onLock}><Icon name="lock" /></Btn></Tooltip>
       </div>
-      {pending && (
+      {pending && !matchingCapture && (
         <div className="mb-2 rounded-lg border border-indigo-500 bg-indigo-500/10 p-2 text-xs">
           Save login for <b>{hostOf(pending.url)}</b>?
           <div className="mt-1 flex gap-2"><Btn v="primary" onClick={() => { onAdd(pending); void clearPending() }}>Save</Btn><Btn onClick={() => void clearPending()}>Dismiss</Btn></div>
+        </div>
+      )}
+      {pending && matchingCapture && matchingCapture.password !== pending.password && (
+        <div className="mb-2 rounded-lg border border-indigo-500 bg-indigo-500/10 p-2 text-xs">
+          Update password for <b>{pending.username.trim()}</b> on <b>{pendingHost}</b>?
+          <div className="mt-1 flex gap-2">
+            <Btn v="primary" onClick={() => {
+              onEdit({ ...matchingCapture, password: pending.password })
+              void clearPending()
+            }}>Update</Btn>
+            <Btn onClick={() => void clearPending()}>Dismiss</Btn>
+          </div>
         </div>
       )}
       {!items.length && <p className="py-8 text-center text-sm text-slate-600 dark:text-slate-400">{s.entries.some((e) => !e.deleted) ? "No matches." : <>Vault is empty. Click <Icon name="plus" /> to add a credential.</>}</p>}

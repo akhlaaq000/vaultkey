@@ -8,3 +8,4 @@ coverage/
 .DS_Store
 .wxt/
 .output/
+server/data/*.sqlite*

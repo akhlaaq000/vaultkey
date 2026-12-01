@@ -14,6 +14,10 @@ const chromeMock = {
       get: vi.fn(async () => ({ pending: storedPending })),
       remove: vi.fn(async () => { storedPending = undefined })
     },
+    local: {
+      get: vi.fn(async () => ({})),
+      set: vi.fn(async (_value: Record<string, unknown>) => undefined)
+    },
     onChanged: {
       addListener: vi.fn((listener) => listeners.add(listener)),
       removeListener: vi.fn((listener) => listeners.delete(listener))
@@ -145,12 +149,12 @@ describe("credential form and vault list", () => {
     expect(rows).toHaveLength(2)
     for (const row of rows) {
       expect(row?.children).toHaveLength(4)
-      expect(row?.children[1].getAttribute("class")).toContain("w-7")
-      expect(row?.children[3].getAttribute("class")).toContain("opacity-0")
+      expect(row?.children[1]?.getAttribute("class")).toContain("w-7")
+      expect(row?.children[3]?.getAttribute("class")).toContain("opacity-0")
     }
     expect(screen.getAllByRole("button", { name: "Copy username" })).toHaveLength(1)
     expect(screen.getByRole("button", { name: "Copy username" }).querySelector("svg")?.getAttribute("data-icon")).toBe("user")
-    expect(screen.getAllByRole("button", { name: "Copy password" })[0].querySelector("svg")?.getAttribute("data-icon")).toBe("key")
+    expect(screen.getAllByRole("button", { name: "Copy password" })[0]?.querySelector("svg")?.getAttribute("data-icon")).toBe("key")
   })
 
   it("shows one matching-domain heading above multiple credential rows", async () => {
@@ -186,6 +190,33 @@ describe("credential form and vault list", () => {
     await waitFor(() => expect(chromeMock.storage.session.remove).toHaveBeenCalledWith("pending"))
   })
 
+  it("opens the matching entry for editing with the captured password filled", async () => {
+    const original = entry()
+    const onEdit = vi.fn((_next: Entry) => undefined)
+    const onAdd = vi.fn()
+    storedPending = { url: "https://www.bank.example.test/login", username: " alice ", password: "new-secret" }
+    render(<Vault s={{ ...session, entries: [original] }} synced onAdd={onAdd} onEdit={onEdit} onGen={vi.fn()} onSettings={vi.fn()} onLock={vi.fn()} />)
+    expect(await screen.findByText(/Update password for/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+
+    await waitFor(() => expect(chromeMock.storage.session.remove).toHaveBeenCalledWith("pending"))
+    const edit = onEdit.mock.calls[0]?.[0]
+    expect(edit).toEqual({ ...original, password: "new-secret" })
+    expect(onAdd).not.toHaveBeenCalled()
+    expect(screen.queryByRole("button", { name: "Update password" })).toBeNull()
+    if (!edit) throw new Error("Expected the matching entry to open for editing.")
+    render(<EntryForm initial={edit} all={[original]} onSave={vi.fn()} onCancel={vi.fn()} />)
+    expect(screen.getByLabelText("Password")).toHaveProperty("value", "new-secret")
+  })
+
+  it("silently clears a captured login when the matching password is unchanged", async () => {
+    storedPending = { url: "https://bank.example.test/login", username: "alice", password: "example-secret" }
+    render(<Vault s={{ ...session, entries: [entry()] }} synced onAdd={vi.fn()} onEdit={vi.fn()} onGen={vi.fn()} onSettings={vi.fn()} onLock={vi.fn()} />)
+    await waitFor(() => expect(chromeMock.storage.session.remove).toHaveBeenCalledWith("pending"))
+    expect(screen.queryByText(/Save login for/)).toBeNull()
+    expect(screen.queryByText(/Update password for/)).toBeNull()
+  })
+
   it("updates a visible popup when session storage receives a captured login", async () => {
     render(<Vault s={session} synced onAdd={vi.fn()} onEdit={vi.fn()} onGen={vi.fn()} onSettings={vi.fn()} onLock={vi.fn()} />)
     await waitFor(() => expect(chromeMock.storage.session.get).toHaveBeenCalled())
@@ -207,5 +238,25 @@ describe("credential form and vault list", () => {
     expect(screen.getByLabelText("Name")).toHaveProperty("value", "bank.example.test")
     fireEvent.click(screen.getByRole("button", { name: "Save" }))
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ name: "bank.example.test" }))
+  })
+
+  it("uses a generated password in EntryForm without persisting fixed text", async () => {
+    const onSave = vi.fn((_entry: Entry) => undefined)
+    render(<EntryForm initial={{}} all={[]} onSave={onSave} onCancel={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Account" } })
+    fireEvent.click(screen.getByRole("button", { name: "Generate password" }))
+    fireEvent.change(await screen.findByLabelText("Starts with"), { target: { value: "PRE" } })
+    fireEvent.change(screen.getByLabelText("Ends with"), { target: { value: "END" } })
+    await waitFor(() => expect(chromeMock.storage.local.set).toHaveBeenCalled())
+
+    const stored = chromeMock.storage.local.set.mock.calls.at(-1)?.[0].genOpts
+    expect(stored).not.toHaveProperty("startsWith")
+    expect(stored).not.toHaveProperty("endsWith")
+    fireEvent.click(screen.getByRole("button", { name: "Use password" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    const password = onSave.mock.calls[0]?.[0].password ?? ""
+    expect(password).toHaveLength(16)
+    expect(password.startsWith("PRE")).toBe(true)
+    expect(password.endsWith("END")).toBe(true)
   })
 })

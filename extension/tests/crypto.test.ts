@@ -6,15 +6,32 @@ import {
   deriveKeys,
   encrypt,
   exportKey,
+  generatePassphrase,
   generatePassword,
   importKey,
   unb64
 } from "../src/lib/crypto"
+import { WORDLIST } from "../src/lib/wordlist"
 
 const EMAIL = "user@example.test"
 const PASSWORD = "correct horse battery staple"
 const SECRET = { name: "bank", password: "example-secret-marker" }
-const ALL = { lower: true, upper: true, digits: true, symbols: true }
+const ALL = {
+  length: 24,
+  lower: true,
+  upper: true,
+  digits: true,
+  symbols: true,
+  minLower: 1,
+  minUpper: 1,
+  minDigits: 1,
+  minSymbols: 1,
+  symbolSet: "!@#$%^&*()-_=+[]{};:,.?/~",
+  startsWith: "",
+  endsWith: "",
+  excludeSimilar: false,
+  exclude: ""
+}
 let right: Awaited<ReturnType<typeof deriveKeys>>
 let wrong: Awaited<ReturnType<typeof deriveKeys>>
 
@@ -74,12 +91,56 @@ describe("password key derivation and generation", () => {
     expect(right.authHash).not.toBe(await exportKey(right.key))
   })
 
-  it("honors generated password length and selected character sets", () => {
-    expect(generatePassword(24, ALL)).toHaveLength(24)
-    expect(generatePassword(40, { lower: false, upper: false, digits: true, symbols: false })).toMatch(/^[0-9]+$/)
+  it("honors length including fixed start and end text and minimum counts", () => {
+    const result = generatePassword({ ...ALL, length: 20, startsWith: "ab", endsWith: "YZ" })
+    expect(result.error).toBeUndefined()
+    expect(result.value).toHaveLength(20)
+    expect(result.value.startsWith("ab")).toBe(true)
+    expect(result.value.endsWith("YZ")).toBe(true)
+    const random = result.value.slice(2, -2)
+    expect(random).toMatch(/[a-z]/)
+    expect(random).toMatch(/[A-Z]/)
+    expect(random).toMatch(/[0-9]/)
+    expect(random).toMatch(/[!@#$%^&*()\-_=+\[\]{};:,.?/~]/)
   })
 
-  it("returns no generated password when every character set is disabled", () => {
-    expect(generatePassword(16, { lower: false, upper: false, digits: false, symbols: false })).toBe("")
+  it("excludes requested and similar characters from generated password", () => {
+    const result = generatePassword({ ...ALL, length: 80, excludeSimilar: true, exclude: "aA1!" })
+    expect(result.error).toBeUndefined()
+    expect(result.value).not.toMatch(/[0Oo1lI|aA!]/)
+  })
+
+  it("uses a custom symbol set, including a period", () => {
+    const result = generatePassword({
+      ...ALL,
+      length: 8,
+      lower: false,
+      upper: false,
+      digits: false,
+      minLower: 0,
+      minUpper: 0,
+      minDigits: 0,
+      symbolSet: ".",
+      minSymbols: 8
+    })
+    expect(result.error).toBeUndefined()
+    expect(result.value).toBe("........")
+    expect(result.value).toContain(".")
+  })
+
+  it("returns a clear error for an impossible configuration without throwing", () => {
+    expect(() => generatePassword({ ...ALL, length: 8, startsWith: "fixed", endsWith: "text" })).not.toThrow()
+    expect(generatePassword({ ...ALL, length: 8, startsWith: "fixed", endsWith: "text" }).error).toMatch(/exceed|minimum/i)
+  })
+
+  it("creates capitalized passphrases from the bundled wordlist with the configured separator and digit", () => {
+    const result = generatePassphrase({ wordCount: 5, separator: ".", capitalize: true, addDigit: true })
+    const parts = result.value.split(".")
+    expect(parts).toHaveLength(6)
+    expect(parts.at(-1)).toMatch(/^\d$/)
+    const words = parts.slice(0, -1)
+    expect(words).toHaveLength(5)
+    expect(words.every((word) => WORDLIST.includes((word[0]!.toLowerCase() + word.slice(1)) as typeof WORDLIST[number]))).toBe(true)
+    expect(WORDLIST).toHaveLength(1296)
   })
 })

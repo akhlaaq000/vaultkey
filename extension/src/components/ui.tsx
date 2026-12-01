@@ -22,7 +22,7 @@ import {
   faTriangleExclamation,
   faUser
 } from "@fortawesome/free-solid-svg-icons"
-import { strength } from "~lib/crypto"
+import { strength, strengthFromBits } from "~lib/crypto"
 
 export const Input = (p: InputHTMLAttributes<HTMLInputElement>) => (
   <input {...p} className={"w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 " + (p.className ?? "")} />
@@ -60,8 +60,8 @@ export const Btn = ({ v = "ghost", ...p }: ButtonHTMLAttributes<HTMLButtonElemen
 export const Field = ({ label, children, className = "mb-2" }: { label: string; children: ReactNode; className?: string }) => (
   <label className={`${className} block text-xs text-slate-600 dark:text-slate-400`}>{label}<div className="mt-1">{children}</div></label>
 )
-export const Meter = ({ pw }: { pw: string }) => {
-  const s = strength(pw)
+export const Meter = ({ pw, bits }: { pw: string; bits?: number }) => {
+  const s = bits === undefined ? strength(pw) : strengthFromBits(bits)
   return <div className="my-1 h-1.5 overflow-hidden rounded bg-slate-200 dark:bg-slate-700"><div className="h-full transition-all" style={{ width: pw ? s.pct + "%" : 0, background: s.color }} /></div>
 }
 export const Msg = ({ children, ok }: { children?: ReactNode; ok?: boolean }) => (
