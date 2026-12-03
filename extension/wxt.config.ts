@@ -20,7 +20,7 @@ export default defineConfig({
     },
     icons: { 128: "icon.png" },
     host_permissions: ["http://localhost:4000/*", "https://*/*", "http://*/*"],
-    permissions: ["storage", "alarms", "activeTab"],
+    permissions: ["storage", "alarms", "activeTab", "idle"],
     content_security_policy: {
       extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; style-src 'self' 'unsafe-inline';"
     },

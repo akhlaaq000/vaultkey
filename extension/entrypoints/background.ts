@@ -1,4 +1,9 @@
 export default defineBackground(() => {
+  chrome.idle?.setDetectionInterval(15)
+  chrome.idle?.onStateChanged.addListener((state) => {
+    if (state === "locked") void chrome.storage.session.clear()
+  })
+
   chrome.alarms.create("autolock", { periodInMinutes: 1 })
   chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name !== "autolock") return
