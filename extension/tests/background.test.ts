@@ -28,7 +28,8 @@ const chromeMock = {
   action: {
     setBadgeText: vi.fn(async () => undefined),
     openPopup: vi.fn(async () => undefined)
-  }
+  },
+  tabs: { create: vi.fn(async () => undefined) }
 }
 
 const MIN = 60_000
@@ -133,5 +134,22 @@ describe("background worker", () => {
     await dispatchMessage({ type: "vk-capture", data: { url: "https://x.test", username: "", password: "secret" } }, {})
     expect(chromeMock.storage.session.set).not.toHaveBeenCalled()
     expect(chromeMock.action.openPopup).not.toHaveBeenCalled()
+  })
+
+  it("reports that credential suggestions require an unlocked vault", async () => {
+    const response = await dispatchMessage({ type: "vk-suggestions", url: "https://example.test/login" }, { tab: { id: 1 } })
+    expect(response).toEqual({ locked: true, entries: [] })
+  })
+
+  it("opens saved HTTP(S) login pages in a new tab", async () => {
+    const response = await dispatchMessage({ type: "vk-open-login", url: "https://example.test/login" }, { tab: { id: 1 } })
+    expect(response).toEqual({ ok: true })
+    expect(chromeMock.tabs.create).toHaveBeenCalledWith({ url: "https://example.test/login" })
+  })
+
+  it("rejects non-web login URLs", async () => {
+    const response = await dispatchMessage({ type: "vk-open-login", url: "javascript:alert(1)" }, { tab: { id: 1 } })
+    expect(response).toEqual({ ok: false })
+    expect(chromeMock.tabs.create).not.toHaveBeenCalled()
   })
 })

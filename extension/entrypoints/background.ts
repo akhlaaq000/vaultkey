@@ -1,3 +1,5 @@
+import { hostOf, restore } from "~lib/vault"
+
 export default defineBackground(() => {
   chrome.idle?.setDetectionInterval(15)
   chrome.idle?.onStateChanged.addListener((state) => {
@@ -19,6 +21,51 @@ export default defineBackground(() => {
   })
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === "vk-suggestions") {
+      void (async () => {
+        const session = await restore()
+        if (!session) {
+          sendResponse({ locked: true, entries: [] })
+          return
+        }
+        const url = typeof message.url === "string" ? message.url : ""
+        const site = hostOf(url)
+        const matches = (entryUrl: string) => {
+          const host = hostOf(entryUrl)
+          return !!host && !!site && (site === host || site.endsWith("." + host))
+        }
+        const entries = session.entries
+          .filter((entry) => !entry.deleted && matches(entry.url))
+          .sort((a, b) => +matches(b.url) - +matches(a.url) || a.name.localeCompare(b.name))
+          .map((entry) => ({ name: entry.name, url: entry.url, username: entry.username, password: entry.password }))
+        sendResponse({ locked: false, entries })
+      })().catch((error: unknown) => {
+        console.error("Could not read VaultKey suggestions.", error)
+        sendResponse({ locked: true, entries: [] })
+      })
+      return true
+    }
+    if (message?.type === "vk-open-login" && sender.tab) {
+      let url: URL
+      try {
+        url = new URL(message.url)
+      } catch {
+        sendResponse({ ok: false })
+        return
+      }
+      if (url.protocol !== "https:" && url.protocol !== "http:") {
+        sendResponse({ ok: false })
+        return
+      }
+      void chrome.tabs.create({ url: url.href }).then(
+        () => sendResponse({ ok: true }),
+        (error: unknown) => {
+          console.error("Could not open the saved login page.", error)
+          sendResponse({ ok: false })
+        }
+      )
+      return true
+    }
     if (message?.type !== "vk-capture" || !sender.tab) return
     const { url, username, password } = message.data ?? {}
     if (typeof url !== "string" || typeof username !== "string" || typeof password !== "string" || !password) return

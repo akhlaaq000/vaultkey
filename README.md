@@ -23,7 +23,7 @@ The extension defaults to light appearance; choose Light, Dark, or System in Set
 Settings also offers Indigo, Emerald, Violet, Rose, and Amber accent palettes.
 
 ## Security and recovery features
-- Autofill remains click-to-fill. Look-alike domains are checked using character confusables, edit distance, and IDN/punycode display; VaultKey warns with the saved domain before filling.
+- Focusing a password field opens an isolated Shadow DOM panel with saved credentials matching the site. Fill and Open login are explicit actions; when no match is available, Create password & fill generates a random password and asks VaultKey to save it. Look-alike domains are checked using character confusables, edit distance, and IDN/punycode display; VaultKey warns with the saved domain before filling.
 - Domain similarity is a local heuristic with a finite confusable map and common public-suffix list; it can miss look-alikes or flag legitimate names.
 - Autofill is blocked when a detected HTML login form submits to a different origin. The page and popup explain the blocked destination. This does not inspect custom JavaScript network requests that do not use HTML form actions.
 - The generator reads visible password input `minlength`, `maxlength`, `pattern`, and `passwordrules` attributes. Common character classes and rules are applied; unsupported or overly complex patterns produce an error instead of an unchecked password.
@@ -47,7 +47,7 @@ The Firefox build command targets Firefox MV3 (Firefox 140+); Chrome builds targ
 2. Server stores `scrypt(authHash, salt)` and an **encrypted blob it cannot read** (zero-knowledge).
 3. Vault is local-first (`chrome.storage.local`, ciphertext only); sync uses optimistic versioning, conflicts are merged per entry (newest `updated` wins, deletes are tombstones).
 4. Unlocked key lives only in `chrome.storage.session` (memory, not exposed to content scripts) and is wiped by auto-lock / browser restart.
-5. Autofill only runs on explicit click, warns on URL mismatch and look-alike domains, blocks cross-origin HTML form actions, and uses no `innerHTML` (React escapes output).
+5. Autofill and generated-password filling require an explicit click, warn on URL mismatch and look-alike domains, and block cross-origin HTML form actions.
 6. API: helmet, CORS allow-list, zod validation, rate-limited auth, JWT (12 h), constant-time comparison. Main and decoy slots remain opaque ciphertexts; server-side padding equalizes their serialized sizes.
 7. Recovery uses 3-of-5 Shamir shares over the vault key plus an independent random server proof. The server stores only a salted scrypt hash of the proof, and recovery replaces the master-password verifier and consumes that slot's recovery set.
 8. Login capture skips detected cross-origin form submissions. Other captured credentials remain pending until you confirm Save in the extension.

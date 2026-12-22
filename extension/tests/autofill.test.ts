@@ -2,7 +2,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 let captureListener: ((message: unknown, sender: unknown, sendResponse: (response: unknown) => void) => void) | undefined
 let runMain: (() => void) | undefined
-const sendMessage = vi.fn(async () => ({ ok: true }))
+let popupShadow: ShadowRoot | undefined
+const sendMessage = vi.fn(async (): Promise<{
+  ok?: boolean
+  locked?: boolean
+  entries?: { name?: string; url?: string; username?: string; password?: string }[]
+}> => ({ ok: true }))
 const chromeMock = {
   runtime: {
     sendMessage,
@@ -172,6 +177,71 @@ describe("content script login capture and autofill", () => {
     expect(username.value).toBe("alice")
     expect(password.value).toBe("example-secret")
     expect(response).toHaveBeenCalledWith({ ok: true })
+  })
+
+  it("shows an isolated side popup when a password field receives focus", async () => {
+    sendMessage.mockResolvedValueOnce({
+      locked: false,
+      entries: [{ name: "Example", username: "alice", password: "example-secret", url: location.origin }]
+    })
+    const password = addInput(document.createElement("form"), "password", "")
+    document.body.append(password.form!)
+
+    password.dispatchEvent(new Event("focusin", { bubbles: true }))
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+    expect(document.querySelector("[data-vaultkey-popup]")).not.toBeNull()
+  })
+
+  it("offers a generated password when no credential matches and requests to save it", async () => {
+    const attachShadow = Element.prototype.attachShadow
+    const attachSpy = vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (this: Element, init) {
+      popupShadow = attachShadow.call(this, init)
+      return popupShadow
+    })
+    sendMessage.mockResolvedValueOnce({ locked: false, entries: [] })
+    const form = document.createElement("form")
+    const username = addInput(form, "email", "alice@example.test")
+    const password = addInput(form, "password", "")
+    document.body.append(form)
+
+    password.dispatchEvent(new Event("focusin", { bubbles: true }))
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    popupShadow?.querySelector<HTMLButtonElement>("button.primary")?.click()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+    expect(password.value).toMatch(/^.{24}$/)
+    expect(username.value).toBe("alice@example.test")
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      type: "vk-capture",
+      data: { url: location.origin, username: "alice@example.test", password: password.value }
+    })
+    attachSpy.mockRestore()
+  })
+
+  it("offers an Open login action for saved credentials", async () => {
+    const attachShadow = Element.prototype.attachShadow
+    const attachSpy = vi.spyOn(Element.prototype, "attachShadow").mockImplementation(function (this: Element, init) {
+      popupShadow = attachShadow.call(this, init)
+      return popupShadow
+    })
+    sendMessage.mockResolvedValueOnce({
+      locked: false,
+      entries: [{ name: "Example", username: "alice", password: "secret", url: "https://example.test/login" }]
+    })
+    const password = addInput(document.createElement("form"), "password", "")
+    document.body.append(password.form!)
+
+    password.dispatchEvent(new Event("focusin", { bubbles: true }))
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    popupShadow?.querySelector<HTMLButtonElement>(".action:not(.primary)")?.click()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      type: "vk-open-login",
+      url: "https://example.test/login"
+    })
+    attachSpy.mockRestore()
   })
 
   it("does not offer to save credentials just filled by the extension", async () => {

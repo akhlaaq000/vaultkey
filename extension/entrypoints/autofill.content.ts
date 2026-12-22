@@ -5,6 +5,9 @@ export default defineContentScript({
     const lastCapture = new WeakMap<HTMLInputElement, string>()
     const autofilledValues = new WeakMap<HTMLInputElement, string>()
     const externalWarnings = new WeakMap<HTMLFormElement, HTMLElement>()
+    let sidePopup: HTMLElement | null = null
+    let sidePopupPassword: HTMLInputElement | null = null
+    let sidePopupPanel: HTMLElement | null = null
     const visible = (el: HTMLInputElement) => {
       if (el.type === "hidden" || el.disabled || el.readOnly) return false
       const style = getComputedStyle(el)
@@ -59,6 +62,223 @@ export default defineContentScript({
         ? `VaultKey blocked autofill: this form sends passwords to ${host}, not ${location.origin}.`
         : `Warning: this form sends credentials to ${host}, not ${location.origin}. VaultKey did not save them.`
     }
+    function fillCredentials(usernameValue: string, passwordValue: string, targetPassword?: HTMLInputElement) {
+      const { password: detectedPassword, username } = findFields(targetPassword?.form ?? document)
+      const password = targetPassword ?? detectedPassword
+      if (!password) return { ok: false }
+      const form = password.form
+      if (form) {
+        const target = externalAction(form, undefined, true)
+        if (target) {
+          warnExternalAction(form, target, true)
+          return { ok: false, reason: "external-action", host: target }
+        }
+      }
+      if (username) {
+        autofilledValues.set(username, usernameValue)
+        setValue(username, usernameValue)
+      }
+      autofilledValues.set(password, passwordValue)
+      setValue(password, passwordValue)
+      return { ok: true }
+    }
+    function generatePassword() {
+      const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+"
+      const limit = Math.floor(256 / alphabet.length) * alphabet.length
+      const result: string[] = []
+      while (result.length < 24) {
+        const bytes = crypto.getRandomValues(new Uint8Array(32))
+        for (const byte of bytes) {
+          if (byte >= limit) continue
+          result.push(alphabet[byte % alphabet.length]!)
+          if (result.length === 24) break
+        }
+      }
+      return result.join("")
+    }
+    function closeSidePopup() {
+      sidePopup?.remove()
+      sidePopup = null
+      sidePopupPassword = null
+      sidePopupPanel = null
+    }
+    function positionSidePopup(password: HTMLInputElement) {
+      if (!sidePopup) return
+      const rect = password.getBoundingClientRect()
+      if (!sidePopupPanel) return
+      const panelRect = sidePopupPanel.getBoundingClientRect()
+      const margin = 8
+      let left = rect.right + margin
+      if (left + panelRect.width > window.innerWidth - margin) left = rect.left - panelRect.width - margin
+      if (left < margin) left = Math.max(margin, rect.left)
+      let top = rect.top
+      if (top + panelRect.height > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - panelRect.height - margin)
+      sidePopup.style.left = `${left}px`
+      sidePopup.style.top = `${Math.max(margin, top)}px`
+    }
+    async function openSidePopup(password: HTMLInputElement) {
+      if (sidePopupPassword === password) return
+      closeSidePopup()
+      sidePopupPassword = password
+      const host = document.createElement("div")
+      host.setAttribute("data-vaultkey-popup", "")
+      host.style.cssText = "position:fixed;z-index:2147483647;pointer-events:auto;"
+      document.documentElement.append(host)
+      sidePopup = host
+      const shadow = host.attachShadow({ mode: "closed" })
+      const style = document.createElement("style")
+      style.textContent = `
+        :host { all: initial; }
+        .panel { box-sizing:border-box;width:280px;max-height:360px;overflow:auto;padding:10px;border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#0f172a;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 12px 32px rgba(15,23,42,.22); }
+        .header { display:flex;align-items:center;gap:8px;margin-bottom:8px; }
+        .mark { display:grid;place-items:center;width:26px;height:26px;border-radius:8px;background:#4f46e5;color:#fff;font-weight:800;font-size:13px; }
+        .title { flex:1;font-weight:700;font-size:13px; }
+        .close { border:0;border-radius:6px;background:transparent;color:#64748b;font-size:18px;line-height:1;cursor:pointer;padding:4px 7px; }
+        .entry { width:100%;box-sizing:border-box;display:flex;align-items:center;gap:8px;margin-top:6px;padding:9px;border:1px solid #e2e8f0;border-radius:9px;background:#f8fafc;color:inherit;text-align:left;font:inherit; }
+        .actions { display:flex;gap:6px; }
+        .action { border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:#334155;padding:6px 8px;cursor:pointer;font:600 11px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;white-space:nowrap; }
+        .action:hover { border-color:#818cf8;background:#eef2ff;color:#3730a3; }
+        .primary { border-color:#4f46e5;background:#4f46e5;color:#fff; }
+        .primary:hover { background:#4338ca;color:#fff; }
+        .text { min-width:0;flex:1; }
+        .name { display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+        .username { display:block;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px; }
+        .fill { color:#4f46e5;font-weight:700;font-size:12px; }
+        .empty { margin:8px 2px 2px;color:#64748b;text-align:center; }`
+      const panel = document.createElement("div")
+      panel.className = "panel"
+      panel.setAttribute("role", "dialog")
+      panel.setAttribute("aria-label", "VaultKey credentials")
+      const header = document.createElement("div")
+      header.className = "header"
+      const mark = document.createElement("span")
+      mark.className = "mark"
+      mark.textContent = "V"
+      const title = document.createElement("span")
+      title.className = "title"
+      title.textContent = "VaultKey"
+      const close = document.createElement("button")
+      close.className = "close"
+      close.type = "button"
+      close.setAttribute("aria-label", "Close")
+      close.textContent = "×"
+      close.addEventListener("click", closeSidePopup)
+      header.append(mark, title, close)
+      const content = document.createElement("div")
+      content.className = "content"
+      const loading = document.createElement("div")
+      loading.className = "empty"
+      loading.textContent = "Loading…"
+      content.append(loading)
+      panel.append(header, content)
+      shadow.append(style, panel)
+      sidePopupPanel = panel
+      positionSidePopup(password)
+      try {
+        const result = await chrome.runtime.sendMessage({ type: "vk-suggestions", url: location.href })
+        if (sidePopup !== host || sidePopupPassword !== password) return
+        const entries = Array.isArray(result?.entries) ? result.entries : []
+        const addEmptyMessage = (text: string) => {
+          const empty = document.createElement("div")
+          empty.className = "empty"
+          empty.textContent = text
+          content.append(empty)
+        }
+        if (result?.locked) {
+          content.replaceChildren()
+          addEmptyMessage("Unlock VaultKey to see saved credentials.")
+          addEmptyMessage("You can still create a new password for this login.")
+        } else if (!entries.length) {
+          content.replaceChildren()
+          addEmptyMessage("No saved credentials match this site.")
+        } else {
+          content.replaceChildren()
+          entries.forEach((entry: { name?: string; url?: string; username?: string; password?: string }) => {
+            const row = document.createElement("div")
+            row.className = "entry"
+            const text = document.createElement("span")
+            text.className = "text"
+            const name = document.createElement("span")
+            name.className = "name"
+            name.textContent = entry.name || "Credential"
+            const username = document.createElement("span")
+            username.className = "username"
+            username.textContent = entry.username || "No username"
+            text.append(name, username)
+            const actions = document.createElement("span")
+            actions.className = "actions"
+            const fillButton = document.createElement("button")
+            fillButton.type = "button"
+            fillButton.className = "action primary"
+            fillButton.textContent = "Fill"
+            fillButton.addEventListener("click", (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              const result = fillCredentials(entry.username ?? "", entry.password ?? "")
+              if (result.ok) closeSidePopup()
+              else addEmptyMessage("VaultKey blocked filling because this form sends passwords elsewhere.")
+            })
+            const openButton = document.createElement("button")
+            openButton.type = "button"
+            openButton.className = "action"
+            openButton.textContent = "Open login"
+            openButton.addEventListener("click", async (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              try {
+                const opened = await chrome.runtime.sendMessage({ type: "vk-open-login", url: entry.url })
+                if (!opened?.ok) addEmptyMessage("Could not open this login page.")
+              } catch {
+                addEmptyMessage("Could not open this login page.")
+              }
+            })
+            actions.append(fillButton, openButton)
+            row.append(text, actions)
+            content.append(row)
+          })
+        }
+        if (!entries.length) {
+          const create = document.createElement("button")
+          create.type = "button"
+          create.className = "action primary"
+          create.style.cssText = "display:block;width:100%;margin-top:10px;padding:9px"
+          create.textContent = "Create password & fill"
+          create.addEventListener("click", async (event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            const passwordValue = generatePassword()
+            const { username } = findFields(sidePopupPassword?.form ?? document)
+            const usernameValue = username?.value.trim() ?? ""
+            const filled = sidePopupPassword
+              ? fillCredentials(usernameValue, passwordValue, sidePopupPassword)
+              : { ok: false }
+            if (!filled.ok) {
+              addEmptyMessage("VaultKey blocked filling because this form sends passwords elsewhere.")
+              return
+            }
+            try {
+              const saved = await chrome.runtime.sendMessage({
+                type: "vk-capture",
+                data: { url: location.origin, username: usernameValue, password: passwordValue }
+              })
+              if (saved?.ok) closeSidePopup()
+              else addEmptyMessage("Password filled, but VaultKey could not open the save prompt.")
+            } catch {
+              addEmptyMessage("Password filled, but VaultKey could not open the save prompt.")
+            }
+          })
+          content.append(create)
+        }
+        positionSidePopup(password)
+      } catch {
+        if (sidePopup !== host) return
+        const empty = document.createElement("div")
+        empty.className = "empty"
+        empty.textContent = "Could not load VaultKey credentials."
+        content.replaceChildren(empty)
+        positionSidePopup(password)
+      }
+    }
     async function capture(root: ParentNode, input?: HTMLInputElement, submitter?: HTMLElement) {
         const { password, username } = findFields(root)
         if (!password || (input && input !== password) || !password.value) return
@@ -104,25 +324,28 @@ export default defineContentScript({
           return
         }
         if (message?.type !== "vk-fill") return
-      const { password, username } = findFields(document)
-      if (!password) return
-        const form = password.form
-        if (form) {
-          const target = externalAction(form, undefined, true)
-          if (target) {
-            warnExternalAction(form, target, true)
-            sendResponse({ ok: false, reason: "external-action", host: target })
-            return
-          }
-        }
-      if (username) {
-        autofilledValues.set(username, message.u)
-        setValue(username, message.u)
-      }
-      autofilledValues.set(password, message.p)
-      setValue(password, message.p)
-      sendResponse({ ok: true })
+      const result = fillCredentials(message.u, message.p)
+      if (result.ok) sendResponse({ ok: true })
+      else if (result.reason === "external-action") sendResponse(result)
     })
+
+    document.addEventListener("focusin", (event) => {
+      if (!(event.target instanceof HTMLInputElement) || event.target.type !== "password" || !visible(event.target)) return
+      void openSidePopup(event.target)
+    })
+
+    document.addEventListener("click", (event) => {
+      if (!(event.target instanceof Element)) return
+      if (event.target.closest("[data-vaultkey-popup]")) return
+      if (!(event.target instanceof HTMLInputElement) || event.target.type !== "password") closeSidePopup()
+    })
+
+    window.addEventListener("resize", () => {
+      if (sidePopupPassword) positionSidePopup(sidePopupPassword)
+    })
+    window.addEventListener("scroll", () => {
+      if (sidePopupPassword) positionSidePopup(sidePopupPassword)
+    }, true)
 
     document.addEventListener("click", (event) => {
       if (!(event.target instanceof Element)) return
