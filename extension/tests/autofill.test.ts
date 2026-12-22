@@ -233,4 +233,58 @@ describe("content script login capture and autofill", () => {
     captureListener?.({ type: "vk-fill", u: "alice", p: "example-secret" }, {}, response)
     expect(response).not.toHaveBeenCalled()
   })
+
+  it("blocks filling when the login form submits to a different origin", () => {
+    const form = document.createElement("form")
+    form.action = "https://evil.example.test/collect"
+    addInput(form, "password", "")
+    document.body.append(form)
+    const response = vi.fn()
+
+    captureListener?.({ type: "vk-fill", u: "alice", p: "example-secret" }, {}, response)
+
+    expect(response).toHaveBeenCalledWith({
+      ok: false,
+      reason: "external-action",
+      host: "https://evil.example.test"
+    })
+    expect(form.querySelector("input")?.value).toBe("")
+  })
+
+  it("reads visible password-field generation constraints", () => {
+    const password = document.createElement("input")
+    password.type = "password"
+    password.minLength = 12
+    password.maxLength = 18
+    password.pattern = "[A-Z0-9]{12,18}"
+    password.setAttribute("passwordrules", "required: upper; required: digit;")
+    Object.defineProperty(password, "offsetParent", { get: () => document.body })
+    document.body.append(password)
+    const response = vi.fn()
+
+    captureListener?.({ type: "vk-password-rules" }, {}, response)
+
+    expect(response).toHaveBeenCalledWith({
+      minLength: 12,
+      maxLength: 18,
+      pattern: "[A-Z0-9]{12,18}",
+      passwordRules: "required: upper; required: digit;"
+    })
+  })
+
+  it("warns and skips login capture when the form sends credentials off-origin", () => {
+    const form = document.createElement("form")
+    form.action = "https://evil.example.test/collect"
+    addInput(form, "password", "example-secret")
+    const button = document.createElement("button")
+    button.type = "submit"
+    button.textContent = "Sign in"
+    form.append(button)
+    document.body.append(form)
+
+    button.dispatchEvent(new Event("click", { bubbles: true }))
+
+    expect(sendMessage).not.toHaveBeenCalled()
+    expect(form.querySelector('[role="alert"]')?.textContent).toContain("evil.example.test")
+  })
 })

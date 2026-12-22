@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import type { ReactNode } from "react"
 import type { Entry, Pending } from "~lib/types"
+import { displayHost, isLookalikeDomain } from "~lib/domain"
 import { hostOf, type Session } from "~lib/vault"
 import { Btn, Icon, Input } from "./ui"
 
@@ -9,6 +10,7 @@ interface Props {
   synced: boolean
   onAdd: (p?: Partial<Entry>) => void
   onEdit: (e: Entry) => void
+  onUpdate: (e: Entry) => void
   onGen: () => void
   onSettings: () => void
   onLock: () => void
@@ -25,7 +27,7 @@ function Tooltip({ label, children, className = "" }: { label: string; children:
   )
 }
 
-export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onLock }: Props) {
+export default function Vault({ s, synced, onAdd, onEdit, onUpdate, onGen, onSettings, onLock }: Props) {
   const [q, setQ] = useState(""), [toast, setToast] = useState("")
   const [tab, setTab] = useState<chrome.tabs.Tab>(), [pending, setPending] = useState<Pending | null>(null)
   useEffect(() => {
@@ -49,9 +51,18 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
 
   async function fill(e: Entry) {
     if (!tab?.id) return
-    // Anti-phishing: warn when the saved URL doesn't match the current site
-    if (hostOf(e.url) && !matches(e) && !confirm(`This page (${site}) doesn't match the saved site (${hostOf(e.url)}). Fill anyway?`)) return
-    try { const r = await chrome.tabs.sendMessage(tab.id, { type: "vk-fill", u: e.username, p: e.password }); say(r?.ok ? "Filled" : "No login form found") }
+    const savedHost = hostOf(e.url)
+    if (savedHost && !matches(e)) {
+      const message = isLookalikeDomain(site, savedHost)
+        ? `This looks like ${displayHost(savedHost)} but isn't. Fill anyway?`
+        : `This page (${displayHost(site)}) doesn't match the saved site (${displayHost(savedHost)}). Fill anyway?`
+      if (!confirm(message)) return
+    }
+    try {
+      const r = await chrome.tabs.sendMessage(tab.id, { type: "vk-fill", u: e.username, p: e.password })
+      if (r?.reason === "external-action") say(`Fill blocked: form sends passwords to ${r.host}`)
+      else say(r?.ok ? "Filled" : "No login form found")
+    }
     catch { say("No login form found on this page") }
   }
   const copy = async (t: string, m: string) => { await navigator.clipboard.writeText(t); say(m); setTimeout(() => navigator.clipboard.writeText("").catch(() => {}), 20_000) }
@@ -65,6 +76,7 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
   const matchingCapture = pendingHost
     ? s.entries.find((e) => !e.deleted && hostOf(e.url) === pendingHost && e.username.trim() === pendingUsername)
     : undefined
+  const confirmsStagedPassword = !!matchingCapture?.pendingPassword && matchingCapture.pendingPassword === pending?.password
   useEffect(() => {
     if (pending && matchingCapture?.password === pending.password) void clearPending()
   }, [pending, matchingCapture])
@@ -79,19 +91,32 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
         <Tooltip label="Lock"><Btn className="!flex !h-9 !w-9 !shrink-0 !items-center !justify-center !p-0" aria-label="Lock vault" onClick={onLock}><Icon name="lock" /></Btn></Tooltip>
       </div>
       {pending && !matchingCapture && (
-        <div className="mb-2 rounded-lg border border-indigo-500 bg-indigo-500/10 p-2 text-xs">
+        <div className="mb-2 rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] p-2 text-xs">
           Save login for <b>{hostOf(pending.url)}</b>?
           <div className="mt-1 flex gap-2"><Btn v="primary" onClick={() => { onAdd(pending); void clearPending() }}>Save</Btn><Btn onClick={() => void clearPending()}>Dismiss</Btn></div>
         </div>
       )}
-      {pending && matchingCapture && matchingCapture.password !== pending.password && (
-        <div className="mb-2 rounded-lg border border-indigo-500 bg-indigo-500/10 p-2 text-xs">
-          Update password for <b>{pending.username.trim()}</b> on <b>{pendingHost}</b>?
+      {pending && confirmsStagedPassword && matchingCapture && (
+        <div className="mb-2 rounded-lg border border-amber-500 bg-amber-500/10 p-2 text-xs">
+          A staged password was submitted for <b>{pending.username.trim()}</b> on <b>{pendingHost}</b>.
+          <p className="mt-1">Only confirm after the site accepts the login.</p>
           <div className="mt-1 flex gap-2">
             <Btn v="primary" onClick={() => {
-              onEdit({ ...matchingCapture, password: pending.password })
+              onUpdate({ ...matchingCapture, password: matchingCapture.pendingPassword!, pendingPassword: undefined, updated: Date.now() })
               void clearPending()
-            }}>Update</Btn>
+            }}>Confirm successful login</Btn>
+            <Btn onClick={() => void clearPending()}>Not yet</Btn>
+          </div>
+        </div>
+      )}
+      {pending && matchingCapture && !confirmsStagedPassword && matchingCapture.password !== pending.password && (
+        <div className="mb-2 rounded-lg border border-[var(--accent)] bg-[var(--accent-soft)] p-2 text-xs">
+          Stage new password for <b>{pending.username.trim()}</b> on <b>{pendingHost}</b>? Your current password will remain active until you confirm a later login succeeds.
+          <div className="mt-1 flex gap-2">
+            <Btn v="primary" onClick={() => {
+              onUpdate({ ...matchingCapture, pendingPassword: pending.password, updated: Date.now() })
+              void clearPending()
+            }}>Stage password</Btn>
             <Btn onClick={() => void clearPending()}>Dismiss</Btn>
           </div>
         </div>
@@ -106,11 +131,18 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
       )}
       {items.map((e) => (
         <div key={e.id}>
+          {e.pendingPassword && <div className="mb-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+            Password update waiting for successful login confirmation.
+            <div className="mt-1 flex gap-1">
+              <Btn className="!px-2 !py-0.5 !text-[11px]" onClick={() => onUpdate({ ...e, password: e.pendingPassword!, pendingPassword: undefined, updated: Date.now() })}>Confirm new password</Btn>
+              <Btn className="!px-2 !py-0.5 !text-[11px]" onClick={() => onUpdate({ ...e, pendingPassword: undefined, updated: Date.now() })}>Discard</Btn>
+            </div>
+          </div>}
           <div className="group mb-1 flex min-w-0 items-center gap-0.5 rounded-md px-1.5 py-1 transition-colors duration-150 hover:bg-slate-50 focus-within:bg-slate-50 dark:hover:bg-slate-800 dark:focus-within:bg-slate-800">
             <Tooltip label="Autofill" className="min-w-0 flex-1">
               <button
                 type="button"
-                className="flex min-h-7 min-w-0 w-full items-center gap-2 rounded text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className="flex min-h-7 min-w-0 w-full items-center gap-2 rounded text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                 aria-label={`Autofill ${e.username || "credential"}`}
                 onClick={() => void fill(e)}
               >
@@ -120,19 +152,19 @@ export default function Vault({ s, synced, onAdd, onEdit, onGen, onSettings, onL
             </Tooltip>
             {e.username && (
               <Tooltip label="Copy username" className="h-7 w-7 shrink-0">
-                <Btn className="!flex !h-7 !w-7 !shrink-0 !items-center !justify-center !border-0 !bg-transparent !p-0 text-slate-500 hover:!text-indigo-600 focus-visible:!ring-2 focus-visible:!ring-indigo-500 dark:!bg-transparent dark:text-slate-400" aria-label="Copy username" onClick={() => void copy(e.username, "Username copied")}>
+                <Btn className="!flex !h-7 !w-7 !shrink-0 !items-center !justify-center !border-0 !bg-transparent !p-0 text-slate-500 hover:!text-[var(--accent)] focus-visible:!ring-2 focus-visible:!ring-[var(--accent)] dark:!bg-transparent dark:text-slate-400" aria-label="Copy username" onClick={() => void copy(e.username, "Username copied")}>
                   <Icon name="user-copy" />
                 </Btn>
               </Tooltip>
             )}
             {!e.username && <span aria-hidden="true" className="h-7 w-7 shrink-0 opacity-0" />}
             <Tooltip label="Copy password" className="h-7 w-7 shrink-0">
-              <Btn className="!flex !h-7 !w-7 !shrink-0 !items-center !justify-center !border-0 !bg-transparent !p-0 text-slate-500 hover:!text-indigo-600 focus-visible:!ring-2 focus-visible:!ring-indigo-500 dark:!bg-transparent dark:text-slate-400" aria-label="Copy password" onClick={() => void copy(e.password, "Password copied (clears in 20s)")}>
+              <Btn className="!flex !h-7 !w-7 !shrink-0 !items-center !justify-center !border-0 !bg-transparent !p-0 text-slate-500 hover:!text-[var(--accent)] focus-visible:!ring-2 focus-visible:!ring-[var(--accent)] dark:!bg-transparent dark:text-slate-400" aria-label="Copy password" onClick={() => void copy(e.password, "Password copied (clears in 20s)")}>
                 <Icon name="key-copy" />
               </Btn>
             </Tooltip>
             <Tooltip label="Edit" className="h-7 w-7 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-              <Btn className="!flex !h-7 !w-7 !shrink-0 !items-center !justify-center !border-0 !bg-transparent !p-0 text-slate-500 hover:!text-indigo-600 focus-visible:!ring-2 focus-visible:!ring-indigo-500 dark:!bg-transparent dark:text-slate-400" aria-label="Edit" onClick={() => onEdit(e)}>
+              <Btn className="!flex !h-7 !w-7 !shrink-0 !items-center !justify-center !border-0 !bg-transparent !p-0 text-slate-500 hover:!text-[var(--accent)] focus-visible:!ring-2 focus-visible:!ring-[var(--accent)] dark:!bg-transparent dark:text-slate-400" aria-label="Edit" onClick={() => onEdit(e)}>
                 <Icon name="edit" />
               </Btn>
             </Tooltip>

@@ -31,7 +31,7 @@ it("sends a derived auth hash and encrypted client vault through the API and dec
   const saved = await request(app).put("/api/vault").set("Authorization", `Bearer ${token}`).send({ blob: encrypted, version: 0 })
   expect(saved.status).toBe(200)
   const fetched = await request(app).get("/api/vault").set("Authorization", `Bearer ${token}`)
-  expect(fetched.body.blob).toEqual(encrypted)
+  expect(fetched.body.blob).toMatchObject({ iv: encrypted.iv, ct: encrypted.ct })
   expect(await decrypt(key, fetched.body.blob)).toEqual(entries)
   expect(JSON.stringify(fetched.body.blob)).not.toContain("example-secret")
 })

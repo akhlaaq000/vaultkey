@@ -96,11 +96,11 @@ describe("encrypted vault storage", () => {
     const saved = await request(app).put("/api/vault").set(auth(aliceToken)).send({ blob, version: 0 })
     expect(saved.status).toBe(200)
     expect(saved.body.version).toBe(1)
-    expect((await request(app).get("/api/vault").set(auth(aliceToken))).body).toEqual({ blob, version: 1 })
+    expect((await request(app).get("/api/vault").set(auth(aliceToken))).body).toMatchObject({ blob: { iv: blob.iv, ct: blob.ct }, version: 1 })
 
     const stale = await request(app).put("/api/vault").set(auth(aliceToken)).send({ blob: blob2, version: 0 })
     expect(stale.status).toBe(409)
-    expect(stale.body).toEqual({ blob, version: 1 })
+    expect(stale.body).toMatchObject({ blob: { iv: blob.iv, ct: blob.ct }, version: 1 })
   })
 
   it("rejects malformed vault data and isolates accounts", async () => {
@@ -120,5 +120,89 @@ describe("master password rotation", () => {
     expect(changed.body.version).toBe(1)
     expect((await login("carol@example.com", D)).status).toBe(200)
     expect((await login("carol@example.com", C)).status).toBe(401)
+  })
+})
+
+describe("decoy vault separation", () => {
+  it("authenticates a second password into an equally sized encrypted slot", async () => {
+    const token = (await register("decoy@example.com", A)).body.token as string
+    const primary = await request(app).put("/api/vault").set(auth(token)).send({ blob, version: 0 })
+    expect((await request(app).put("/api/vault/decoy").set(auth(token)).send({
+      authHash: A, blob: blob2, version: primary.body.version
+    })).status).toBe(400)
+    const decoy = await request(app).put("/api/vault/decoy").set(auth(token)).send({ authHash: B, blob: blob2, version: primary.body.version })
+    expect(decoy.status).toBe(200)
+    expect((await request(app).put("/api/vault/decoy").set(auth(token)).send({
+      authHash: C, blob, version: decoy.body.version
+    })).status).toBe(409)
+
+    const { findByEmail } = await import("../src/db")
+    const user = findByEmail("decoy@example.com")!
+    expect(JSON.stringify(user.vault)).toHaveLength(JSON.stringify(user.decoyVault).length)
+    const loginResponse = await login("decoy@example.com", B)
+    expect(loginResponse.status).toBe(200)
+    expect(loginResponse.body.decoy).toBe(true)
+    expect((await request(app).get("/api/vault").set(auth(loginResponse.body.token))).body.blob).toEqual(user.decoyVault)
+
+    const rotated = await request(app).put("/api/auth/password").set(auth(loginResponse.body.token)).send({
+      oldAuthHash: B, newAuthHash: C, blob: blob2, version: decoy.body.version
+    })
+    expect(rotated.status).toBe(200)
+    const rotatedLogin = await login("decoy@example.com", C)
+    expect(rotatedLogin.body.decoy).toBe(true)
+    expect((await login("decoy@example.com", A)).body.decoy).toBe(false)
+    expect((await request(app).put("/api/auth/password").set(auth(rotatedLogin.body.token)).send({
+      oldAuthHash: C, newAuthHash: A, blob: blob, version: rotated.body.version
+    })).status).toBe(400)
+  })
+})
+
+describe("trusted-share recovery", () => {
+  it("lets a recovery proof replace the primary password and encrypted vault once", async () => {
+    const token = (await register("recover@example.com", A)).body.token as string
+    const saved = await request(app).put("/api/vault").set(auth(token)).send({ blob, version: 0 })
+    const recoveryVerifier = "e".repeat(64)
+    expect((await request(app).put("/api/auth/recovery").set(auth(token)).send({
+      recoveryVerifier, slot: "real", version: saved.body.version - 1
+    })).status).toBe(409)
+    expect((await request(app).put("/api/auth/recovery").set(auth(token)).send({
+      recoveryVerifier, slot: "real", version: saved.body.version
+    })).status).toBe(200)
+    expect((await request(app).post("/api/auth/recovery/start").send({ email: "recover@example.com", slot: "real" })).body).toEqual({
+      blob: expect.objectContaining({ iv: blob.iv, ct: blob.ct }),
+      version: saved.body.version
+    })
+
+    const recovered = await request(app).post("/api/auth/recovery/complete").send({
+      email: "recover@example.com", slot: "real", recoveryProof: recoveryVerifier, newAuthHash: D,
+      blob: blob2, version: saved.body.version
+    })
+    expect(recovered.status).toBe(200)
+    expect((await login("recover@example.com", D)).status).toBe(200)
+    expect((await login("recover@example.com", A)).status).toBe(401)
+    expect((await request(app).post("/api/auth/recovery/start").send({
+      email: "recover@example.com", slot: "real"
+    })).status).toBe(404)
+  })
+
+  it("recovers a decoy slot without replacing the primary password", async () => {
+    const token = (await register("decoy-recover@example.com", A)).body.token as string
+    const { findByEmail } = await import("../src/db")
+    const primaryHash = findByEmail("decoy-recover@example.com")?.hash
+    const saved = await request(app).put("/api/vault").set(auth(token)).send({ blob, version: 0 })
+    const decoy = await request(app).put("/api/vault/decoy").set(auth(token)).send({ authHash: B, blob: blob2, version: saved.body.version })
+    const decoyToken = (await login("decoy-recover@example.com", B)).body.token as string
+    const recoveryVerifier = "f".repeat(64)
+    expect((await request(app).put("/api/auth/recovery").set(auth(decoyToken)).send({
+      recoveryVerifier, slot: "decoy", version: decoy.body.version
+    })).status).toBe(200)
+
+    const recovered = await request(app).post("/api/auth/recovery/complete").send({
+      email: "decoy-recover@example.com", slot: "decoy", recoveryProof: recoveryVerifier,
+      newAuthHash: C, blob, version: decoy.body.version
+    })
+    expect(recovered.status).toBe(200)
+    expect((await login("decoy-recover@example.com", C)).body.decoy).toBe(true)
+    expect(findByEmail("decoy-recover@example.com")?.hash).toBe(primaryHash)
   })
 })

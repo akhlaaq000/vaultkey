@@ -2,6 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.palette-emerald {
+  --accent: #059669;
+  --accent-hover: #047857;
+}
+
+.palette-violet {
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+}
+
+.palette-rose {
+  --accent: #e11d48;
+  --accent-hover: #be123c;
+}
+
+.palette-amber {
+  --accent: #d97706;
+  --accent-hover: #b45309;
+}
+
 html,
 body,
 #root {

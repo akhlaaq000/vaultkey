@@ -2,7 +2,7 @@ import { api } from "./api"
 import { decrypt, encrypt, exportKey, importKey } from "./crypto"
 import type { Cipher, Entry } from "./types"
 
-export interface Session { key: CryptoKey; email: string; token?: string; version: number; entries: Entry[] }
+export interface Session { key: CryptoKey; email: string; token?: string; version: number; entries: Entry[]; decoy?: boolean }
 
 export const merge = (a: Entry[], b: Entry[]): Entry[] => {
   const m = new Map<string, Entry>()
@@ -19,7 +19,7 @@ export async function localEntries(key: CryptoKey, email: string): Promise<Entry
 /** Local-first save: always encrypt+store locally, then try to sync (optimistic concurrency + merge on conflict). */
 export async function persist(s: Session): Promise<boolean> {
   let blob = await encrypt(s.key, s.entries)
-  await chrome.storage.local.set({ vault: blob, version: s.version, email: s.email })
+  await chrome.storage.local.set({ vault: blob, version: s.version, email: s.email, vaultMode: s.decoy ? "decoy" : "real" })
   if (!s.token) return false
   try {
     let r = await api.putVault(s.token, blob, s.version)
@@ -36,16 +36,16 @@ export async function persist(s: Session): Promise<boolean> {
 }
 
 export async function openSession(s: Session) {
-  await chrome.storage.session.set({ k: await exportKey(s.key), email: s.email, token: s.token ?? null, last: Date.now() })
+  await chrome.storage.session.set({ k: await exportKey(s.key), email: s.email, token: s.token ?? null, decoy: !!s.decoy, last: Date.now() })
 }
 export async function restore(): Promise<Session | null> {
-  const ss = await chrome.storage.session.get(["k", "email", "token"])
+  const ss = await chrome.storage.session.get(["k", "email", "token", "decoy"])
   if (!ss.k) return null
   try {
     const key = await importKey(ss.k)
     const l = await chrome.storage.local.get(["vault", "version"])
     const entries = l.vault ? await decrypt<Entry[]>(key, l.vault as Cipher) : []
-    return { key, email: ss.email, token: ss.token ?? undefined, version: l.version ?? 0, entries }
+    return { key, email: ss.email, token: ss.token ?? undefined, version: l.version ?? 0, entries, decoy: !!ss.decoy }
   } catch { return null }
 }
 export const lock = () => chrome.storage.session.clear()

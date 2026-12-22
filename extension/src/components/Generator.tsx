@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react"
 import { generatePassword, generatePassphrase, strengthFromBits, type GenOpts, type GenerationResult, type PhraseOpts } from "~lib/crypto"
+import { applySitePasswordRules, readSitePasswordRules, type SitePasswordRules } from "~lib/passwordRules"
+import type { PasswordRules } from "~lib/types"
 import { Btn, Field, Icon, Input, Meter, Msg } from "./ui"
 
 type Mode = "password" | "passphrase"
@@ -28,7 +30,7 @@ const characterTypes = [
 ] as const
 const minKeys = { lower: "minLower", upper: "minUpper", digits: "minDigits", symbols: "minSymbols" } as const
 
-export default function Generator({ onUse, onBack }: { onUse?: (p: string) => void; onBack: () => void }) {
+export default function Generator({ onUse, onBack, siteRules }: { onUse?: (p: string) => void; onBack: () => void; siteRules?: PasswordRules }) {
   const [mode, setMode] = useState<Mode>("password")
   const [o, setO] = useState(passwordDefaults)
   const [phrase, setPhrase] = useState(phraseDefaults)
@@ -36,6 +38,8 @@ export default function Generator({ onUse, onBack }: { onUse?: (p: string) => vo
   const [result, setResult] = useState<GenerationResult>({ value: "", randomLength: 0, poolSize: 0 })
   const [copied, setCopied] = useState(false)
   const [settingsError, setSettingsError] = useState("")
+  const [parsedRules, setParsedRules] = useState<SitePasswordRules>()
+  const effectiveOptions = parsedRules?.error ? o : parsedRules ? applySitePasswordRules(o, parsedRules) : o
 
   useEffect(() => {
     chrome.storage.local.get("genOpts").then(({ genOpts }) => {
@@ -50,6 +54,14 @@ export default function Generator({ onUse, onBack }: { onUse?: (p: string) => vo
   }, [])
 
   useEffect(() => {
+    if (!siteRules) {
+      setParsedRules(undefined)
+      return
+    }
+    setParsedRules(readSitePasswordRules(siteRules))
+  }, [siteRules])
+
+  useEffect(() => {
     if (!loaded) return
     const { startsWith: _startsWith, endsWith: _endsWith, ...safeOptions } = o
     void chrome.storage.local.set({ genOpts: { ...safeOptions, ...phrase, mode } })
@@ -58,8 +70,10 @@ export default function Generator({ onUse, onBack }: { onUse?: (p: string) => vo
 
   useEffect(() => {
     if (!loaded) return
-    setResult(mode === "password" ? generatePassword(o) : generatePassphrase(phrase))
-  }, [loaded, mode, o, phrase])
+    setResult(mode === "password"
+      ? parsedRules?.error ? { value: "", error: parsedRules.error, randomLength: 0, poolSize: 0 } : generatePassword(effectiveOptions)
+      : generatePassphrase(phrase))
+  }, [loaded, mode, effectiveOptions, phrase, parsedRules])
 
   const pw = result.value
   const bits = mode === "password"
@@ -67,7 +81,9 @@ export default function Generator({ onUse, onBack }: { onUse?: (p: string) => vo
     : phrase.wordCount * Math.log2(1296) + (phrase.addDigit ? Math.log2(10) : 0)
   const strength = strengthFromBits(bits)
   const regen = () => {
-    setResult(mode === "password" ? generatePassword(o) : generatePassphrase(phrase))
+    setResult(mode === "password"
+      ? parsedRules?.error ? { value: "", error: parsedRules.error, randomLength: 0, poolSize: 0 } : generatePassword(effectiveOptions)
+      : generatePassphrase(phrase))
   }
   const changeOption = <K extends keyof GenOpts>(key: K, value: GenOpts[K]) => setO((current) => ({ ...current, [key]: value }))
 
@@ -88,29 +104,34 @@ export default function Generator({ onUse, onBack }: { onUse?: (p: string) => vo
       <p className="text-xs text-slate-600 dark:text-slate-400">
         {pw ? `${strength.label} · ~${bits.toFixed(1)} bits` : result.error || "Select at least one character type"}
       </p>
+      {parsedRules && !parsedRules.error && <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+        Using visible site rules: {parsedRules.minLength}–{parsedRules.maxLength} characters
+        {parsedRules.allowedChars ? " · allowed characters applied" : ""}
+        {parsedRules.pattern ? " · pattern checked" : ""}
+      </p>}
       {result.error && <Msg>{result.error}</Msg>}
       {settingsError && <Msg>{settingsError}</Msg>}
 
       {mode === "password" ? <>
-        <Field label={`Length: ${o.length}`} className="mt-3 block text-xs text-slate-600 dark:text-slate-400">
-          <input type="range" min={8} max={128} value={o.length} onChange={(e) => changeOption("length", +e.target.value)} className="w-full" aria-label="Password length slider" />
-          <Input type="number" min={8} max={128} value={o.length} onChange={(e) => changeOption("length", +e.target.value)} aria-label="Password length" className="!py-1" />
+        <Field label={`Length: ${effectiveOptions.length}`} className="mt-3 block text-xs text-slate-600 dark:text-slate-400">
+          <input type="range" min={parsedRules?.minLength ?? 8} max={parsedRules?.maxLength ?? 128} value={effectiveOptions.length} onChange={(e) => changeOption("length", +e.target.value)} className="w-full" aria-label="Password length slider" />
+          <Input type="number" min={parsedRules?.minLength ?? 8} max={parsedRules?.maxLength ?? 128} value={effectiveOptions.length} onChange={(e) => changeOption("length", +e.target.value)} aria-label="Password length" className="!py-1" />
         </Field>
         <div className="my-2 grid grid-cols-2 gap-2 text-sm">
           {characterTypes.map(([key, label]) => {
             const minKey = minKeys[key]
             return <div key={key} className="flex items-center gap-1">
               <label className="min-w-0 flex-1">
-                <input type="checkbox" className="mr-1" checked={o[key]} onChange={(e) => changeOption(key, e.target.checked)} />
+                <input type="checkbox" className="mr-1" checked={effectiveOptions[key]} onChange={(e) => changeOption(key, e.target.checked)} />
                 {label}
               </label>
               <label className="text-xs text-slate-500">Min
-                <Input type="number" min={0} max={10} value={o[minKey]} disabled={!o[key]} aria-label={`Minimum ${label.toLowerCase()}`} onChange={(e) => changeOption(minKey, +e.target.value)} className="!w-14 !px-1 !py-1" />
+                <Input type="number" min={0} max={10} value={effectiveOptions[minKey]} disabled={!effectiveOptions[key]} aria-label={`Minimum ${label.toLowerCase()}`} onChange={(e) => changeOption(minKey, +e.target.value)} className="!w-14 !px-1 !py-1" />
               </label>
             </div>
           })}
         </div>
-        {o.symbols && <Field label="Symbol set"><Input value={o.symbolSet} onChange={(e) => changeOption("symbolSet", e.target.value)} /></Field>}
+        {effectiveOptions.symbols && <Field label="Symbol set"><Input value={o.symbolSet} onChange={(e) => changeOption("symbolSet", e.target.value)} /></Field>}
         <Field label="Starts with"><Input value={o.startsWith} onChange={(e) => changeOption("startsWith", e.target.value)} /></Field>
         <Field label="Ends with"><Input value={o.endsWith} onChange={(e) => changeOption("endsWith", e.target.value)} /></Field>
         <label className="mr-3 text-xs"><input type="checkbox" className="mr-1" checked={o.excludeSimilar} onChange={(e) => changeOption("excludeSimilar", e.target.checked)} />Exclude similar (0 O o 1 l I |)</label>

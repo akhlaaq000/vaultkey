@@ -5,9 +5,10 @@ import Auth from "../src/components/Auth"
 
 const mocks = vi.hoisted(() => ({
   register: vi.fn(async () => "registered-token"),
-  login: vi.fn(async () => "login-token"),
+  login: vi.fn(async () => ({ token: "login-token", decoy: false })),
   getVault: vi.fn(async () => ({ blob: null, version: 0 })),
   deriveKeys: vi.fn(async () => ({ key: {} as CryptoKey, authHash: "a".repeat(64) })),
+  createDecoySeed: vi.fn(async () => ({ blob: { iv: "iv", ct: "ct" } })),
   strength: vi.fn(() => ({ bits: 100, label: "Strong", pct: 100, color: "#0f0" })),
   decrypt: vi.fn(async () => []),
   localEntries: vi.fn(async () => []),
@@ -20,7 +21,8 @@ vi.mock("~lib/api", () => ({ ApiError: class ApiError extends Error {}, api: {
   register: mocks.register, login: mocks.login, getVault: mocks.getVault
 } }))
 vi.mock("~lib/crypto", () => ({
-  deriveKeys: mocks.deriveKeys, strength: mocks.strength, decrypt: mocks.decrypt
+  deriveKeys: mocks.deriveKeys, strength: mocks.strength, decrypt: mocks.decrypt,
+  createDecoySeed: mocks.createDecoySeed
 }))
 vi.mock("~lib/vault", () => ({
   localEntries: mocks.localEntries, merge: mocks.merge, persist: mocks.persist,
@@ -48,7 +50,7 @@ describe("authentication UI", () => {
     fireEvent.change(screen.getByLabelText("Confirm master password"), { target: { value: "strong-password" } })
     fireEvent.click(screen.getByRole("button", { name: "Create vault" }))
     await waitFor(() => expect(onDone).toHaveBeenCalledOnce())
-    expect(mocks.register).toHaveBeenCalledWith("alice@example.test", "a".repeat(64))
+    expect(mocks.register).toHaveBeenCalledWith("alice@example.test", "a".repeat(64), { iv: "iv", ct: "ct" })
     expect(mocks.openSession).toHaveBeenCalledOnce()
   })
 

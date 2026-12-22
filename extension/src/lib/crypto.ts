@@ -39,6 +39,13 @@ export async function decrypt<T>(key: CryptoKey, c: Cipher): Promise<T> {
 export const exportKey = async (k: CryptoKey) => b64(await crypto.subtle.exportKey("raw", k))
 export const importKey = (s: string) => crypto.subtle.importKey("raw", unb64(s), "AES-GCM", true, ["encrypt", "decrypt"])
 
+export async function createDecoySeed() {
+  const rawKey = crypto.getRandomValues(new Uint8Array(32))
+  const key = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", true, ["encrypt", "decrypt"])
+  rawKey.fill(0)
+  return { blob: await encrypt(key, []) }
+}
+
 // ---------- generator & strength ----------
 function randInt(max: number) {
   if (!Number.isSafeInteger(max) || max < 1) throw new RangeError("max must be a positive safe integer")
@@ -69,6 +76,8 @@ export interface GenOpts {
   endsWith: string
   excludeSimilar: boolean
   exclude: string
+  allowedChars?: string
+  pattern?: string
 }
 export interface PhraseOpts {
   wordCount: number
@@ -95,15 +104,16 @@ export function generatePassword(o: GenOpts): GenerationResult {
   const start = Array.from(o.startsWith), end = Array.from(o.endsWith)
   const availableLength = o.length - start.length - end.length
   const error = (message: string): GenerationResult => ({ value: "", error: message, randomLength: 0, poolSize: 0 })
-  if (!Number.isInteger(o.length) || o.length < 8 || o.length > 128) return error("Length must be between 8 and 128.")
+  if (!Number.isInteger(o.length) || o.length < 1 || o.length > 128) return error("Length must be between 1 and 128.")
   if (availableLength < 0) return error("The start and end text exceed the selected length.")
 
   const excluded = new Set([...Array.from(o.exclude), ...(o.excludeSimilar ? SIMILAR : [])])
+  const allowed = o.allowedChars === undefined ? undefined : new Set(Array.from(o.allowedChars))
   const selected = (Object.keys(SETS) as CharacterType[]).filter((type) => o[type])
   const sets = new Map<CharacterType, string[]>()
   for (const type of selected) {
     const raw = type === "symbols" ? o.symbolSet : SETS[type]
-    const chars = Array.from(new Set(Array.from(raw))).filter((char) => !excluded.has(char))
+    const chars = Array.from(new Set(Array.from(raw))).filter((char) => !excluded.has(char) && (!allowed || allowed.has(char)))
     sets.set(type, chars)
   }
   const minimumTotal = selected.reduce((total, type) => total + o[MIN_KEYS[type]], 0)
@@ -117,17 +127,30 @@ export function generatePassword(o: GenOpts): GenerationResult {
   const pool = Array.from(new Set(selected.flatMap((type) => sets.get(type) ?? [])))
   if (!pool.length) return error("The selected character pool is empty after exclusions.")
 
-  const randomPart: string[] = []
-  for (const type of selected) {
-    const chars = sets.get(type) ?? []
-    for (let count = 0; count < o[MIN_KEYS[type]]; count++) randomPart.push(chars[randInt(chars.length)]!)
+  let pattern: RegExp | undefined
+  if (o.pattern) {
+    if (!/^\^?\[[^\]]+\](?:\{\d+(?:,\d*)?\}|[+*?])?\$?$/.test(o.pattern)) {
+      return error("This site's password pattern is too complex to apply safely.")
+    }
+    try { pattern = new RegExp(`^(?:${o.pattern})$`) }
+    catch { return error("This site's password pattern is invalid.") }
   }
-  while (randomPart.length < availableLength) randomPart.push(pool[randInt(pool.length)]!)
-  for (let i = randomPart.length - 1; i > 0; i--) {
-    const j = randInt(i + 1)
-    ;[randomPart[i], randomPart[j]] = [randomPart[j]!, randomPart[i]!]
+
+  for (let attempt = 0; attempt < (pattern ? 500 : 1); attempt++) {
+    const randomPart: string[] = []
+    for (const type of selected) {
+      const chars = sets.get(type) ?? []
+      for (let count = 0; count < o[MIN_KEYS[type]]; count++) randomPart.push(chars[randInt(chars.length)]!)
+    }
+    while (randomPart.length < availableLength) randomPart.push(pool[randInt(pool.length)]!)
+    for (let i = randomPart.length - 1; i > 0; i--) {
+      const j = randInt(i + 1)
+      ;[randomPart[i], randomPart[j]] = [randomPart[j]!, randomPart[i]!]
+    }
+    const value = [...start, ...randomPart, ...end].join("")
+    if (!pattern || pattern.test(value)) return { value, randomLength: availableLength, poolSize: pool.length }
   }
-  return { value: [...start, ...randomPart, ...end].join(""), randomLength: availableLength, poolSize: pool.length }
+  return error("Could not generate a password that satisfies this site's pattern.")
 }
 
 export function generatePassphrase(o: PhraseOpts): GenerationResult {

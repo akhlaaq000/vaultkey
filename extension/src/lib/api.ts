@@ -16,8 +16,10 @@ const need = (r: { status: number; data: any }, ok: number) => {
 }
 
 export const api = {
-  register: async (email: string, authHash: string): Promise<string> => need(await call("/api/auth/register", "POST", { email, authHash }), 201).token,
-  login: async (email: string, authHash: string): Promise<string> => need(await call("/api/auth/login", "POST", { email, authHash }), 200).token,
+  register: async (email: string, authHash: string, decoyBlob: Cipher): Promise<string> =>
+    need(await call("/api/auth/register", "POST", { email, authHash, decoyBlob }), 201).token,
+  login: async (email: string, authHash: string): Promise<{ token: string; decoy: boolean }> =>
+    need(await call("/api/auth/login", "POST", { email, authHash }), 200),
   getVault: async (t: string): Promise<{ blob: Cipher | null; version: number }> => need(await call("/api/vault", "GET", undefined, t), 200),
   putVault: async (t: string, blob: Cipher, version: number) => {
     const r = await call("/api/vault", "PUT", { blob, version }, t)
@@ -25,5 +27,16 @@ export const api = {
     return { ok: true as const, version: need(r, 200).version as number }
   },
   changePassword: async (t: string, oldAuthHash: string, newAuthHash: string, blob: Cipher, version: number): Promise<number> =>
-    need(await call("/api/auth/password", "PUT", { oldAuthHash, newAuthHash, blob, version }, t), 200).version
+    need(await call("/api/auth/password", "PUT", { oldAuthHash, newAuthHash, blob, version }, t), 200).version,
+  configureDecoy: async (t: string, authHash: string, blob: Cipher, version: number): Promise<number> =>
+    need(await call("/api/vault/decoy", "PUT", { authHash, blob, version }, t), 200).version,
+  configureRecovery: async (t: string, recoveryVerifier: string, slot: "real" | "decoy", version: number): Promise<void> => {
+    need(await call("/api/auth/recovery", "PUT", { recoveryVerifier, slot, version }, t), 200)
+  },
+  startRecovery: async (email: string, slot: "real" | "decoy"): Promise<{ blob: Cipher | null; version: number }> =>
+    need(await call("/api/auth/recovery/start", "POST", { email, slot }), 200),
+  completeRecovery: async (
+    email: string, slot: "real" | "decoy", recoveryProof: string, newAuthHash: string, blob: Cipher, version: number
+  ): Promise<number> =>
+    need(await call("/api/auth/recovery/complete", "POST", { email, slot, recoveryProof, newAuthHash, blob, version }), 200).version
 }
